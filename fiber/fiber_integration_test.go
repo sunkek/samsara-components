@@ -32,6 +32,12 @@ import (
 // re-bind the same address — avoiding the TOCTOU race of close-then-bind.
 func testSrv(t *testing.T) (*sc.Component, string) {
 	t.Helper()
+	return testSrvWith(t, sc.Config{})
+}
+
+// testSrvWith is testSrv with extra settings; it fills in the address.
+func testSrvWith(t *testing.T, cfg sc.Config) (*sc.Component, string) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("testSrv: listen: %v", err)
@@ -42,11 +48,7 @@ func testSrv(t *testing.T) (*sc.Component, string) {
 	// (passing a net.Listener) requires Fiber's Listener() API which bypasses
 	// the OnListen hook used by ready().
 	ln.Close()
-	cfg := sc.Config{
-		Host:       "127.0.0.1",
-		Port:       port,
-		PathPrefix: "/api",
-	}
+	cfg.Host, cfg.Port, cfg.PathPrefix = "127.0.0.1", port, "/api"
 	base := fmt.Sprintf("http://127.0.0.1:%d/api", port)
 	return sc.New(cfg, sc.WithLogger(&testLogger{t})), base
 }
@@ -367,5 +369,44 @@ func TestIntegration_App_UsableAfterStart(t *testing.T) {
 	}
 	if len(app.GetRoutes()) == 0 {
 		t.Fatal("expected the app to expose its registered routes")
+	}
+}
+
+// Immutable: a parameter kept after its request must still read the same once
+// the connection has carried another request. The second case shows why the
+// option exists: without it, Fiber reuses the memory.
+func TestIntegration_Immutable_KeptParam(t *testing.T) {
+	for _, immutable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("immutable=%v", immutable), func(t *testing.T) {
+			srv, base := testSrvWith(t, sc.Config{Immutable: immutable})
+			kept := make(chan string, 2)
+			srv.Register(func(r gf.Router) {
+				r.Get("/item/:id", func(c gf.Ctx) error {
+					kept <- c.Params("id")
+					return c.SendStatus(http.StatusNoContent)
+				})
+			})
+			startSrv(t, srv)
+
+			// One connection, so both requests use the same buffer.
+			tr := &http.Transport{MaxConnsPerHost: 1}
+			defer tr.CloseIdleConnections()
+			client := &http.Client{Transport: tr}
+			for _, id := range []string{"aaaa", "bbbb"} {
+				resp, err := client.Get(base + "/item/" + id)
+				if err != nil {
+					t.Fatalf("GET %s: %v", id, err)
+				}
+				resp.Body.Close()
+			}
+
+			first := <-kept
+			if immutable && first != "aaaa" {
+				t.Fatalf("kept parameter changed to %q", first)
+			}
+			if !immutable && first == "aaaa" {
+				t.Skip("Fiber no longer reuses this memory; Immutable may be unnecessary")
+			}
+		})
 	}
 }
