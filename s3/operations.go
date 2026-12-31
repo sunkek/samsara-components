@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -108,8 +109,12 @@ func (c *Component) delete(ctx context.Context, bucket, key string) error {
 	return nil
 }
 
-// DeleteByPrefix removes all objects whose keys begin with prefix.
-// Returns the number of objects deleted. Handles pagination automatically.
+// maxDeleteKeys is the most keys S3 accepts in one DeleteObjects request.
+const maxDeleteKeys = 1000
+
+// DeleteByPrefix removes all objects whose keys begin with prefix, in batches.
+// Returns the number of objects deleted, which on error may be more than zero:
+// one object that cannot be deleted does not stop the others.
 func (c *Component) DeleteByPrefix(ctx context.Context, bucket, prefix string) (int, error) {
 	return observe(c, opDeleteByPrefix, func() (int, error) {
 		return c.deleteByPrefix(ctx, bucket, prefix)
@@ -135,19 +140,30 @@ func (c *Component) deleteByPrefix(ctx context.Context, bucket, prefix string) (
 		return 0, nil
 	}
 
-	ids := make([]types.ObjectIdentifier, len(keys))
-	for i, k := range keys {
-		ids[i] = types.ObjectIdentifier{Key: &k}
+	deleted := 0
+	var stayed []types.Error
+	for batch := range slices.Chunk(keys, maxDeleteKeys) {
+		ids := make([]types.ObjectIdentifier, len(batch))
+		for i := range batch {
+			ids[i] = types.ObjectIdentifier{Key: &batch[i]}
+		}
+		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			Bucket: &bucket,
+			Delete: &types.Delete{Objects: ids, Quiet: ptrOf(true)},
+		})
+		if err != nil {
+			return deleted, fmt.Errorf("s3 delete-by-prefix %q/%q: %w", bucket, prefix, err)
+		}
+		// The request can succeed while individual objects do not.
+		deleted += len(batch) - len(out.Errors)
+		stayed = append(stayed, out.Errors...)
 	}
-
-	_, err = client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
-		Bucket: &bucket,
-		Delete: &types.Delete{Objects: ids, Quiet: ptrOf(true)},
-	})
-	if err != nil {
-		return 0, fmt.Errorf("s3 delete-by-prefix %q/%q: %w", bucket, prefix, err)
+	if len(stayed) > 0 {
+		first := stayed[0]
+		return deleted, fmt.Errorf("s3 delete-by-prefix %q/%q: %d objects not deleted, first %q: %s: %s",
+			bucket, prefix, len(stayed), deref(first.Key), deref(first.Code), deref(first.Message))
 	}
-	return len(keys), nil
+	return deleted, nil
 }
 
 // ListKeys returns all object keys in bucket with the given prefix.
@@ -268,3 +284,11 @@ func (c *Component) presignUpload(ctx context.Context, r PresignRequest) (string
 
 // ptrOf returns a pointer to v.
 func ptrOf[T any](v T) *T { return &v }
+
+// deref returns the string s points to, or "" for nil.
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}

@@ -17,6 +17,11 @@ across all of them.
   from another request. Off by default; behaviour is unchanged unless you set it.
 
 ### Fixed
+- **s3:** `DeleteByPrefix` works for more than 1000 objects. It sent every key
+  in one request, which S3 rejects above that number, so nothing was deleted.
+- **s3:** `DeleteByPrefix` returns an error when S3 reports that individual
+  objects could not be deleted. It ignored those reports and counted the objects
+  as deleted.
 - **fiber, grpc:** `Stop` waits for requests in flight again when the context
   was cancelled first, which is what a samsara shutdown does. It could return at
   once, so the supervisor went on to close the database and other dependencies
