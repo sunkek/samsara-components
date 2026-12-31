@@ -63,13 +63,14 @@ type Config struct {
 	CORSAllowHeaders []string
 
 	// ReadTimeout is the maximum duration for reading the entire request.
-	// Defaults to 5 s.
+	// Zero means no limit, which leaves an exposed server open to slow-client
+	// attacks; set it in production.
 	ReadTimeout time.Duration
 	// WriteTimeout is the maximum duration for writing the response.
-	// Defaults to 10 s.
+	// Zero means no limit.
 	WriteTimeout time.Duration
 	// IdleTimeout is the maximum duration to wait for the next request.
-	// Defaults to 30 s.
+	// Zero means ReadTimeout is used.
 	IdleTimeout time.Duration
 
 	// ShutdownTimeout bounds the graceful shutdown triggered by samsara
@@ -420,7 +421,7 @@ func (c *Component) Start(ctx context.Context, ready func()) error {
 		case <-ctx.Done():
 			stopCtx, cancel := context.WithTimeout(context.Background(), c.cfg.shutdownTimeout())
 			defer cancel()
-			_ = app.ShutdownWithContext(stopCtx)
+			_ = c.drain(stopCtx, app)
 		case <-stopCh:
 		}
 	}()
@@ -446,8 +447,10 @@ func (c *Component) Start(ctx context.Context, ready func()) error {
 
 	c.mu.Lock()
 	c.listening = false
-	c.app = nil // clear so Stop on a finished app is a no-op
 	c.mu.Unlock()
+	// Listen returns as soon as the listener closes, with requests possibly
+	// still in flight. c.app stays set until they are drained, so that Stop
+	// waits for them.
 
 	return nil
 }
@@ -484,7 +487,32 @@ func (c *Component) Stop(ctx context.Context) error {
 	if app == nil {
 		return nil // Stop called before Start — nothing to do
 	}
-	return app.ShutdownWithContext(ctx)
+	return c.drain(ctx, app)
+}
+
+// drain shuts app down, waits for in-flight requests until ctx is done, and
+// then clears it. Concurrent calls are safe; each waits for the same requests.
+func (c *Component) drain(ctx context.Context, app *gf.App) error {
+	// A second ShutdownWithContext waits for the first one, whose deadline may
+	// be later than ours, so ctx has to be watched here too.
+	done := make(chan error, 1)
+	go func() { done <- app.ShutdownWithContext(ctx) }()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	c.mu.Lock()
+	if c.app == app {
+		c.app = nil
+	}
+	c.mu.Unlock()
+	return nil
 }
 
 // Health implements samsara.HealthChecker.

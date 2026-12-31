@@ -8,6 +8,28 @@ across all of them.
 
 ---
 
+## Unreleased
+
+### Fixed
+- **fiber, grpc:** `Stop` waits for requests in flight again when the context
+  was cancelled first, which is what a samsara shutdown does. It could return at
+  once, so the supervisor went on to close the database and other dependencies
+  under requests that were still being handled.
+- **grpc:** a shutdown could panic with `close of closed channel` when `Stop`
+  ran at the same moment as the context watcher.
+- **fiber:** the `ReadTimeout`, `WriteTimeout` and `IdleTimeout` doc comments
+  promised defaults that were never applied. They now say that zero means no
+  limit, as the README did. Behaviour is unchanged.
+
+### Changed
+- **fiber (breaking, security):** `ExcludeRoutes` now skips middleware for the
+  listed routes, as its name, README and example always said. It did the
+  reverse: with the documented snippet, authentication ran only on the "public"
+  routes and was skipped everywhere else. If you noticed and negated the result,
+  remove the negation.
+
+---
+
 ## fiber/v0.6.2, grpc/v0.3.1, grpcclient/v0.2.3 — 2026-11-26
 
 ### Security
