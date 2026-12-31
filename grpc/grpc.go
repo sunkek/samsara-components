@@ -39,7 +39,6 @@ import (
 	"fmt"
 	"net"
 	"sync"
-	"time"
 
 	grpclib "google.golang.org/grpc"
 	"google.golang.org/grpc/health"
@@ -89,9 +88,10 @@ type Component struct {
 	name string
 
 	// mu guards server and serving across Start/Stop.
-	mu      sync.RWMutex
-	server  *grpclib.Server
-	serving bool
+	mu       sync.RWMutex
+	server   *grpclib.Server
+	draining *grpclib.Server // shut down but still finishing RPCs; Stop waits for it
+	serving  bool
 
 	// regsMu guards the RegisterFuncs slice. Separate from mu so that
 	// Register() calls do not need to acquire the broad server lock.
@@ -273,56 +273,20 @@ func (c *Component) Start(ctx context.Context, ready func()) error {
 
 	c.log.Info("grpc: listening", "addr", c.cfg.addr())
 
-	// Watch ctx so a samsara context cancellation triggers a graceful stop
-	// even when Stop is not called explicitly (e.g. supervisor timeout path).
-	//
-	// We close stopCh here rather than calling GracefulStop directly.
-	// Stop() is the sole issuer of GracefulStop — having two goroutines call
-	// it concurrently is safe per the gRPC spec but causes serving=false to
-	// race between the two paths, making the Serve() error ambiguous.
-	// Closing stopCh is idempotent (the select below guards against it) and
-	// wakes the terminal select at the bottom of Start, which returns nil so
-	// the supervisor can tear down cleanly.
+	// Watch ctx so a samsara context cancellation starts the drain even when
+	// Stop is not called explicitly (e.g. supervisor timeout path). A Stop
+	// that follows finds srv in c.draining and waits for the same drain.
 	go func() {
 		select {
 		case <-ctx.Done():
-			// Replicate what Stop() does: set serving=false and replace
-			// c.stopCh with a closed channel so Serve()'s error is treated
-			// as a clean exit, then issue GracefulStop to drain in-flight RPCs.
 			c.mu.Lock()
-			closed := make(chan struct{})
-			close(closed)
-			c.stopCh = closed
-			srv2 := c.server
-			c.server = nil // clear so the accessor reports not-ready
-			c.serving = false
+			c.beginDrainLocked() // Serve's error is now a clean exit
 			c.mu.Unlock()
-
-			// Wake the terminal select using the local stopCh this run
-			// captured — same channel that c.stopCh pointed to at Start time.
-			select {
-			case <-stopCh:
-				// Already closed: Stop() raced and won — GracefulStop handled.
-			default:
-				close(stopCh)
-			}
-
-			if srv2 != nil {
-				done := make(chan struct{})
-				go func() {
-					srv2.GracefulStop()
-					close(done)
-				}()
-				select {
-				case <-done:
-				case <-time.After(c.cfg.stopTimeout()):
-					c.log.Warn("grpc: ctx-cancel graceful stop timed out, forcing stop")
-					srv2.Stop()
-					<-done
-				}
-			}
+			drainCtx, cancel := context.WithTimeout(context.Background(), c.cfg.stopTimeout())
+			defer cancel()
+			c.drain(drainCtx, srv)
 		case <-stopCh:
-			// Stop() already handled shutdown — nothing to do.
+			// Stop is handling shutdown — nothing to do.
 		}
 	}()
 
@@ -368,9 +332,8 @@ func (c *Component) Stop(ctx context.Context) error {
 	closed := make(chan struct{})
 	close(closed)
 	c.stopCh = closed
-	srv := c.server
-	c.server = nil // clear so the accessor reports not-ready
-	c.serving = false
+	c.beginDrainLocked()
+	srv := c.draining
 	c.mu.Unlock()
 
 	// Signal the currently-running Start (if any) to exit.
@@ -385,8 +348,25 @@ func (c *Component) Stop(ctx context.Context) error {
 		return nil // Stop called before Start — nothing to do
 	}
 
-	// GracefulStop drains in-flight RPCs then closes the listener.
-	// We run it in a goroutine so we can honour the ctx deadline.
+	c.drain(ctx, srv)
+	return nil
+}
+
+// beginDrainLocked takes the server out of service: the accessor reports
+// not-ready at once, while c.draining lets every caller wait for its RPCs.
+// c.mu must be held.
+func (c *Component) beginDrainLocked() {
+	if c.server != nil {
+		c.draining = c.server
+	}
+	c.server = nil
+	c.serving = false
+}
+
+// drain waits for in-flight RPCs, force-stopping srv once ctx is done. Concurrent
+// calls are safe: grpc-go lets every GracefulStop return only once the server
+// has stopped.
+func (c *Component) drain(ctx context.Context, srv *grpclib.Server) {
 	done := make(chan struct{})
 	go func() {
 		srv.GracefulStop()
@@ -401,7 +381,12 @@ func (c *Component) Stop(ctx context.Context) error {
 		srv.Stop()
 		<-done
 	}
-	return nil
+
+	c.mu.Lock()
+	if c.draining == srv {
+		c.draining = nil
+	}
+	c.mu.Unlock()
 }
 
 // Health implements samsara.HealthChecker.

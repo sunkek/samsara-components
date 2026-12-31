@@ -3,6 +3,7 @@ package fiber_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -126,12 +127,34 @@ func TestRealIP_Exported(t *testing.T) {
 	_ = sc.RealIP // compile-time export check
 }
 
-func TestExcludeRoutes_Logic(t *testing.T) {
-	skipper := sc.ExcludeRoutes(
-		sc.Route{Method: http.MethodGet, Path: "/api/health"},
-	)
-	if skipper == nil {
-		t.Fatal("expected non-nil SkipperFunc")
+func TestExcludeRoutes_SkipsOnlyTheListedRoutes(t *testing.T) {
+	skipper := sc.ExcludeRoutes(sc.Route{Method: http.MethodGet, Path: "/health"})
+	app := gf.New()
+	// The documented example: guard everything except the excluded routes.
+	app.Use(func(c gf.Ctx) error {
+		if skipper(c) {
+			return c.Next()
+		}
+		return c.SendStatus(http.StatusUnauthorized)
+	})
+	app.All("/*", func(c gf.Ctx) error { return c.SendStatus(http.StatusOK) })
+
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/health", http.StatusOK},
+		{http.MethodPost, "/health", http.StatusUnauthorized},
+		{http.MethodGet, "/users", http.StatusUnauthorized},
+	} {
+		resp, err := app.Test(httptest.NewRequest(tc.method, tc.path, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, resp.StatusCode, tc.want)
+		}
 	}
 }
 
