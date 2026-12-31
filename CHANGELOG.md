@@ -8,6 +8,17 @@ across all of them.
 
 ---
 
+## Unreleased
+
+### Fixed
+- **s3:** `DeleteByPrefix` works for more than 1000 objects. It sent every key
+  in one request, which S3 rejects above that number, so nothing was deleted.
+- **s3:** `DeleteByPrefix` returns an error when S3 reports that individual
+  objects could not be deleted. It ignored those reports and counted the objects
+  as deleted.
+
+---
+
 ## fiber/v0.6.2, grpc/v0.3.1, grpcclient/v0.2.3 — 2026-11-26
 
 ### Security
