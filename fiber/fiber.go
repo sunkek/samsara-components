@@ -123,6 +123,15 @@ type Config struct {
 	ProxyHeader string
 	// EnableIPValidation makes c.IP() skip malformed entries in ProxyHeader.
 	EnableIPValidation bool
+
+	// Immutable makes every string Fiber hands to a handler (path parameters,
+	// query values, headers, cookies) a copy the handler may keep. Without it
+	// those strings point into a buffer that later requests overwrite, so one
+	// stored past the handler, for example as a map or cache key or in a
+	// goroutine, silently changes into text from another request.
+	// The cost is a small allocation per value read.
+	// Default: false, as in Fiber: use strings.Clone on anything you keep.
+	Immutable bool
 }
 
 func (c Config) addr() string {
@@ -329,6 +338,7 @@ func (c *Component) Name() string { return c.name }
 // Start is safe to call multiple times across restarts.
 func (c *Component) Start(ctx context.Context, ready func()) error {
 	app := gf.New(gf.Config{
+		Immutable:          c.cfg.Immutable,
 		BodyLimit:          c.cfg.bodyLimitBytes(),
 		ReadBufferSize:     c.cfg.ReadBufferSize,
 		ReadTimeout:        c.cfg.ReadTimeout,

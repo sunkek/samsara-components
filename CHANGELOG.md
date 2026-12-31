@@ -8,6 +8,16 @@ across all of them.
 
 ---
 
+## Unreleased
+
+### Added
+- **fiber:** `Config.Immutable` makes path parameters, query values, headers and
+  cookies copies that a handler may keep. By default Fiber returns strings that
+  later requests overwrite, so one kept as a map or cache key can turn into text
+  from another request. Off by default; behaviour is unchanged unless you set it.
+
+---
+
 ## fiber/v0.6.2, grpc/v0.3.1, grpcclient/v0.2.3 — 2026-11-26
 
 ### Security

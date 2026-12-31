@@ -124,6 +124,8 @@ sc.Config{
     TrustProxyConfig   gf.TrustProxyConfig // trusted immediate peers (k8s: Private:true)
     ProxyHeader        string              // header c.IP() reads when peer trusted
     EnableIPValidation bool                // skip malformed ProxyHeader entries
+
+    Immutable bool // strings from the request are copies you may keep; default: false
 }
 ```
 
