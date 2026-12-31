@@ -18,9 +18,9 @@ func RealIP(c gf.Ctx) string {
 // skipped for the current request. Used with [ExcludeRoutes].
 type SkipperFunc func(c gf.Ctx) bool
 
-// ExcludeRoutes returns a [SkipperFunc] that skips middleware for all routes
-// except those in the allow-list. Useful for applying middleware to most
-// routes while excluding a specific set (e.g. public endpoints).
+// ExcludeRoutes returns a [SkipperFunc] that skips middleware for the given
+// routes only. Use it to apply middleware everywhere except for a specific set
+// (e.g. public endpoints).
 //
 // Example — apply auth middleware to everything except /health and /metrics:
 //
@@ -38,10 +38,10 @@ func ExcludeRoutes(routes ...Route) SkipperFunc {
 	return func(c gf.Ctx) bool {
 		for _, r := range routes {
 			if c.Method() == r.Method && c.Path() == r.Path {
-				return false // this route is in the allow-list — do not skip
+				return true
 			}
 		}
-		return true // skip middleware for all other routes
+		return false
 	}
 }
 
